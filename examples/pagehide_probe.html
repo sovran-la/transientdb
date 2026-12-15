@@ -1,0 +1,126 @@
+<!doctype html>
+<!--
+	Do IndexedDB writes made while the page goes away land?
+
+	A manual check, in plain JavaScript, of what WebStore relies on when the app removes its
+	last batch on `pagehide`. Each load shows what the previous page left, then stores the
+	single record `old-P<n>`. When the page goes away, in a microtask of `pagehide`, it adds
+	`new-P<n>` in one read/write transaction and deletes `old-P<n>` in a second one, as an
+	append followed by a remove would.
+
+	1. Serve this directory over http (IndexedDB needs an origin):
+	       python3 -m http.server 8000 --directory examples
+	   and open http://localhost:8000/pagehide_probe.html
+	2. Pick a mode below, then reload the page (or navigate away and come back).
+	3. Read "The previous page left". Both writes landed if it shows only `new-P<n>`.
+	   `old-P<n>` in it means the delete was lost; no `new-P<n>` means the add was.
+
+	Measured, reloading:
+	    mode            Chrome 159 (headless)   Firefox 160 (headless)
+	    commit=none     old-P1                  old-P1
+	    commit=all      new-P1                  new-P1
+	    commit=second   old-P1                  (nothing)
+	    single          old-P1                  old-P1
+	A desktop Chrome has also been seen to land the add but not the delete queued behind
+	it (`new-P1,old-P1`) with `commit=none`. Only `commit=all` lands both everywhere: in
+	Chrome even a committed transaction is lost while an uncommitted one is ahead of it.
+	WebStore commits each add, delete and clear explicitly, which is `commit=all`.
+
+	Modes, as query parameters:
+	    ?commit=none     neither transaction is committed explicitly (the old behaviour)
+	    ?commit=all      each transaction is committed right after its request
+	    ?commit=second   only the delete is committed explicitly
+	    ?single          both writes in one transaction, not committed explicitly
+-->
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<title>IndexedDB on pagehide</title>
+	<style>
+		body { font-family: system-ui, sans-serif; margin: 2rem; }
+		code, #result { font-family: ui-monospace, monospace; }
+		#result { font-size: 1.5rem; }
+	</style>
+</head>
+<body>
+	<h1>IndexedDB writes on <code>pagehide</code></h1>
+	<p>Mode: <code id="mode"></code>.
+		Try <a href="?commit=none">commit=none</a>, <a href="?commit=all">commit=all</a>,
+		<a href="?commit=second">commit=second</a>, <a href="?single">single</a>,
+		then reload.</p>
+	<p>The previous page (mode <code id="previous-mode">?</code>) left: <span id="result">…</span></p>
+	<p id="status">Opening the database…</p>
+	<script>
+		"use strict";
+		const params = new URLSearchParams(location.search);
+		const single = params.has("single");
+		const commit = params.get("commit") || "none";
+		const mode = single ? "single" : `commit=${commit}`;
+		document.getElementById("mode").textContent = mode;
+		document.getElementById("previous-mode").textContent =
+			localStorage.getItem("pagehide-probe-mode") || "none yet";
+
+		const run = Number(localStorage.getItem("pagehide-probe-run") || "0") + 1;
+		const STORE = "records";
+
+		function request(req) {
+			return new Promise((resolve, reject) => {
+				req.onsuccess = () => resolve(req.result);
+				req.onerror = () => reject(req.error);
+			});
+		}
+
+		function done(tx) {
+			return new Promise((resolve, reject) => {
+				tx.oncomplete = () => resolve();
+				tx.onabort = () => reject(tx.error);
+			});
+		}
+
+		function tryCommit(tx) {
+			if (typeof tx.commit === "function") {
+				tx.commit();
+			}
+		}
+
+		async function main() {
+			const open = indexedDB.open("pagehide-probe", 1);
+			open.onupgradeneeded = () => open.result.createObjectStore(STORE);
+			const db = await request(open);
+
+			const read = db.transaction(STORE, "readonly");
+			const keys = await request(read.objectStore(STORE).getAllKeys());
+			document.getElementById("result").textContent = keys.length ? keys.join(",") : "(nothing)";
+
+			// Start this run with the one record `old-P<n>`.
+			const reset = db.transaction(STORE, "readwrite");
+			reset.objectStore(STORE).clear();
+			reset.objectStore(STORE).put("old", `old-P${run}`);
+			await done(reset);
+			localStorage.setItem("pagehide-probe-run", String(run));
+			localStorage.setItem("pagehide-probe-mode", mode);
+			document.getElementById("status").textContent =
+				`Stored old-P${run}. Reload to add new-P${run} and delete old-P${run} on pagehide.`;
+
+			window.addEventListener("pagehide", () => queueMicrotask(() => {
+				if (single) {
+					const tx = db.transaction(STORE, "readwrite");
+					tx.objectStore(STORE).put("new", `new-P${run}`);
+					tx.objectStore(STORE).delete(`old-P${run}`);
+					return;
+				}
+				const first = db.transaction(STORE, "readwrite");
+				first.objectStore(STORE).put("new", `new-P${run}`);
+				if (commit === "all") tryCommit(first);
+				const second = db.transaction(STORE, "readwrite");
+				second.objectStore(STORE).delete(`old-P${run}`);
+				if (commit === "all" || commit === "second") tryCommit(second);
+			}));
+		}
+
+		main().catch((e) => {
+			document.getElementById("status").textContent = `Failed: ${e}`;
+		});
+	</script>
+</body>
+</html>
