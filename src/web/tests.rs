@@ -16,6 +16,7 @@ mod capacity;
 mod close_flush;
 mod commit;
 mod commit_fallback;
+mod commit_shadow;
 mod depth;
 mod exact_items;
 mod explicit_commit;

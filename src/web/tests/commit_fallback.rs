@@ -2,46 +2,10 @@
 //! throws, the store behaves exactly as it did before it committed explicitly: each
 //! transaction commits by itself, every write lands, nothing panics and nothing is logged.
 
+use super::commit_shadow::{prototype, restore_commit, Shadowed};
 use super::*;
 use contract::{append_all, tagged};
 use js_sys::{Object, Reflect};
-
-/// `IDBTransaction.prototype`, where `commit` is defined.
-fn prototype() -> Object {
-	let class = Reflect::get(&js_sys::global(), &"IDBTransaction".into()).unwrap();
-	Reflect::get(&class, &"prototype".into())
-		.unwrap()
-		.unchecked_into()
-}
-
-/// `IDBTransaction.prototype.commit` replaced, or deleted with `None`, until dropped.
-struct Shadowed(JsValue);
-
-impl Shadowed {
-	fn new(with: Option<JsValue>) -> Self {
-		let proto = prototype();
-		let original = Object::get_own_property_descriptor(&proto, &"commit".into());
-		assert!(!original.is_undefined(), "this browser has no commit()");
-		match with {
-			Some(value) => {
-				let descriptor = Object::new();
-				Reflect::set(&descriptor, &"value".into(), &value).unwrap();
-				Reflect::set(&descriptor, &"configurable".into(), &true.into()).unwrap();
-				Object::define_property(&proto, &"commit".into(), &descriptor);
-			}
-			None => {
-				assert!(Reflect::delete_property(&proto, &"commit".into()).unwrap());
-			}
-		}
-		Self(original)
-	}
-}
-
-impl Drop for Shadowed {
-	fn drop(&mut self) {
-		Object::define_property(&prototype(), &"commit".into(), self.0.unchecked_ref());
-	}
-}
 
 /// A store's writes, as an app makes them, with `commit` shadowed: each lands, with no
 /// warning, and none of their transactions is committed explicitly.
@@ -91,6 +55,7 @@ async fn writes_land_without_commit(db_name: &str, with: Option<JsValue>) {
 
 #[wasm_bindgen_test]
 async fn test_writes_land_where_commit_is_missing() {
+	restore_commit();
 	writes_land_without_commit("test-commit-missing", None).await;
 	// Restored for the tests that follow.
 	assert!(Reflect::has(&prototype(), &"commit".into()).unwrap());
@@ -98,11 +63,13 @@ async fn test_writes_land_where_commit_is_missing() {
 
 #[wasm_bindgen_test]
 async fn test_writes_land_where_commit_is_not_a_function() {
+	restore_commit();
 	writes_land_without_commit("test-commit-not-a-function", Some(JsValue::from(42))).await;
 }
 
 #[wasm_bindgen_test]
 async fn test_writes_land_where_commit_throws() {
+	restore_commit();
 	let throws = js_sys::Function::new_no_args("throw new TypeError('no commit here')");
 	writes_land_without_commit("test-commit-throws", Some(throws.into())).await;
 }
@@ -111,6 +78,7 @@ async fn test_writes_land_where_commit_throws() {
 /// which is ignored.
 #[wasm_bindgen_test]
 async fn test_committing_a_finished_transaction_is_ignored() {
+	restore_commit();
 	let Some(store) = persisted("test-commit-finished", 4096, 1000).await else {
 		return;
 	};
@@ -133,6 +101,7 @@ async fn test_committing_a_finished_transaction_is_ignored() {
 /// abort stands and nothing lands.
 #[wasm_bindgen_test]
 async fn test_committing_an_aborted_transaction_is_ignored() {
+	restore_commit();
 	let Some(store) = persisted("test-commit-aborted", 4096, 1000).await else {
 		return;
 	};
@@ -145,5 +114,30 @@ async fn test_committing_an_aborted_transaction_is_ignored() {
 	idb::commit(&transaction);
 	assert!(done.await.is_err(), "the abort stands");
 	assert!(records(&store).await.is_empty());
+	settle().await;
+}
+
+/// A test that fails with `commit` shadowed never drops its [`Shadowed`] (wasm32 panics do
+/// not unwind). `restore_commit`, which every commit test starts with, puts the browser's
+/// own `commit` back regardless, as often as it is called, and transactions commit again.
+#[wasm_bindgen_test]
+async fn test_restore_commit_undoes_a_shadow_that_was_never_dropped() {
+	restore_commit();
+	let Some(store) = persisted("test-commit-restore", 4096, 1000).await else {
+		return;
+	};
+	let own = || Reflect::get(&prototype(), &"commit".into()).unwrap();
+	let real = own();
+	assert!(real.is_function());
+	for with in [None, Some(JsValue::from(42))] {
+		std::mem::forget(Shadowed::new(with));
+		assert!(!Object::is(&own(), &real), "shadowed");
+		restore_commit();
+		restore_commit();
+		assert!(Object::is(&own(), &real), "restored");
+	}
+	let transaction = idb::add(&store.db(), "commit-fallback-other", 1, "1").unwrap();
+	assert!(committed(&transaction), "{:?}", refusal(&transaction));
+	idb::completion(&transaction).await.unwrap();
 	settle().await;
 }

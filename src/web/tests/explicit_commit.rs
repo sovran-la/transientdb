@@ -4,6 +4,7 @@
 //! page goes away first. Committing makes it refuse any further request (see
 //! [`committed`]), which is what these tests look for straight after each write is issued.
 
+use super::commit_shadow::restore_commit;
 use super::*;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -13,6 +14,7 @@ const OTHER_TAB: &str = "explicit-commit-other-tab";
 
 #[wasm_bindgen_test]
 async fn test_add_commits_its_transaction() {
+	restore_commit();
 	let Some(store) = persisted("test-explicit-commit-add", 4096, 1000).await else {
 		return;
 	};
@@ -26,6 +28,7 @@ async fn test_add_commits_its_transaction() {
 
 #[wasm_bindgen_test]
 async fn test_delete_commits_its_transaction() {
+	restore_commit();
 	let Some(store) = persisted("test-explicit-commit-delete", 4096, 1000).await else {
 		return;
 	};
@@ -44,6 +47,7 @@ async fn test_delete_commits_its_transaction() {
 
 #[wasm_bindgen_test]
 async fn test_clear_commits_its_transaction() {
+	restore_commit();
 	let Some(store) = persisted("test-explicit-commit-clear", 4096, 1000).await else {
 		return;
 	};
@@ -72,6 +76,7 @@ fn assert_committed(count: usize, what: &str) {
 /// `remove` and `reset`, commits its transaction during the call, and its effect lands.
 #[wasm_bindgen_test]
 async fn test_every_store_write_commits_during_the_call() {
+	restore_commit();
 	let db_name = "test-explicit-commit-store";
 	let Some(mut store) = persisted(db_name, 4096, 2).await else {
 		return;
@@ -102,6 +107,7 @@ async fn test_every_store_write_commits_during_the_call() {
 /// Writes nothing in memory-only mode, so commits nothing either.
 #[wasm_bindgen_test]
 async fn test_a_closed_store_commits_nothing() {
+	restore_commit();
 	let db_name = "test-explicit-commit-closed";
 	let Some(mut store) = persisted(db_name, 4096, 1000).await else {
 		return;
@@ -121,6 +127,7 @@ async fn test_a_closed_store_commits_nothing() {
 /// that follows is an ordinary delete, and commits during the pass.
 #[wasm_bindgen_test]
 async fn test_adoption_leaves_its_move_to_commit_by_itself() {
+	restore_commit();
 	let db_name = "test-explicit-commit-adopt";
 	let Some(b) = persisted(db_name, 4096, 2).await else {
 		return;
