@@ -174,12 +174,15 @@ pub enum PersistenceState {
 /// can be lost that way.
 ///
 /// If the beacon fails, that batch is lost: at most once, and the last batch only. If the
-/// delete does not commit before the page is gone (no `commit()`, or the delete was
-/// queued behind an adoption that had not finished moving another tab's records), the
-/// batch is adopted by another tab, or the reloaded page, and sent again. Do the main flush on
-/// `visibilitychange` to `hidden`, while the page is still alive and sends can report
-/// back, and keep this for what is left. `examples/pagehide_probe.html` shows the browser
-/// behaviour on its own.
+/// delete does not commit before the page is gone, the batch is adopted by another tab,
+/// or the reloaded page, and sent again. That happens where the browser has no
+/// `commit()`, and in Chrome also when an adoption pass (its scan for other tabs' records,
+/// or a move of them) is still running as the page goes away: writes queued behind it are
+/// held back and lost with the page, so an item appended then is lost, not just a delete.
+/// Passes are short and run only on open, on a back/forward-cache restore and every
+/// `orphan_interval`, so this is rare. Do the main flush on `visibilitychange` to
+/// `hidden`, while the page is still alive and sends can report back, and keep this for
+/// what is left. `examples/pagehide_probe.html` shows the browser behaviour on its own.
 ///
 /// # Persistence Behavior
 ///
