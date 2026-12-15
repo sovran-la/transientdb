@@ -84,6 +84,13 @@ struct Moved {
 ///
 /// The caller must hold `tab`'s liveness lock to adopt.
 ///
+/// Unlike the store's other writes, the move is not committed explicitly (see
+/// [`idb::commit`]): it is left to commit by itself. Its writes are issued from a request's
+/// success handler, and Firefox, asked to commit from there, commits the writes that
+/// succeeded even when a later one fails, instead of aborting the transaction, so the
+/// move would no longer be all or nothing. If the page goes away before the move commits,
+/// nothing was adopted, and the records are still the dead tab's.
+///
 /// If this store runs out of sequence numbers, the records not yet adopted are left as
 /// they are, for another tab.
 pub(super) async fn take_over(

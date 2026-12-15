@@ -19,7 +19,9 @@
 //! Writes are issued synchronously by the caller and only their outcome is awaited
 //! in the background. IndexedDB runs read/write transactions on the same object store
 //! in the order they were created, so effects land in the order of the calls that
-//! issued them, whatever the executor does.
+//! issued them, whatever the executor does. Each of these writes is committed explicitly
+//! right after its last request (see [`commit`]), so that it is not lost if the page goes
+//! away before the browser would have committed it by itself.
 
 use serde_json::{json, Value};
 use std::cell::RefCell;
@@ -123,12 +125,42 @@ pub(super) fn to_js(record: &Value) -> Result<JsValue> {
 	js_sys::JSON::parse(&record.to_string()).map_err(|e| js_error("JS JSON parse error", e))
 }
 
+/// Asks the browser to commit `transaction` now, with `IDBTransaction.commit()`, instead
+/// of whenever it notices that no more requests are coming. Called right after the last
+/// request of [`add`], [`delete`] and [`clear`]: a read/write transaction left to commit
+/// by itself is lost if the page goes away first, as it does on `pagehide` (measured in
+/// Chrome and Firefox; see `examples/pagehide_probe.html`).
+/// (An adoption's move is not committed this way; see
+/// [`take_over`](super::takeover::take_over).)
+///
+/// Where the browser has no `commit()` (Safari before 15, Firefox before 74), this does
+/// nothing and the transaction commits by itself, as it always has. If `commit()` throws,
+/// because the transaction has already finished or aborted, that is ignored too: the
+/// transaction's outcome is reported by its `complete` or `abort` event, as before.
+pub(super) fn commit(transaction: &IdbTransaction) {
+	#[cfg(test)]
+	COMMITTED.with_borrow_mut(|committed| committed.push(transaction.clone()));
+	let Ok(commit) = js_sys::Reflect::get(transaction, &"commit".into()) else {
+		return;
+	};
+	if let Some(commit) = commit.dyn_ref::<js_sys::Function>() {
+		let _ = commit.call0(transaction);
+	}
+}
+
+#[cfg(test)]
+thread_local! {
+	/// Every transaction [`commit`] has been called with, for tests.
+	pub(super) static COMMITTED: RefCell<Vec<IdbTransaction>> = const { RefCell::new(Vec::new()) };
+}
+
 /// Issues the add of the item `text` under `seq` in tab `tab`.
 pub(super) fn add(db: &IdbDatabase, tab: &str, seq: u64, text: &str) -> Result<IdbTransaction> {
 	let (transaction, store) = begin_write(db)?;
 	store
 		.add(&to_js(&record(tab, seq, text))?)
 		.map_err(|e| js_error("Add error", e))?;
+	commit(&transaction);
 	Ok(transaction)
 }
 
@@ -140,6 +172,7 @@ pub(super) fn delete(db: &IdbDatabase, tab: &str, seqs: &[u64]) -> Result<IdbTra
 			.delete(&key(tab, seq))
 			.map_err(|e| js_error("Delete error", e))?;
 	}
+	commit(&transaction);
 	Ok(transaction)
 }
 
@@ -147,6 +180,7 @@ pub(super) fn delete(db: &IdbDatabase, tab: &str, seqs: &[u64]) -> Result<IdbTra
 pub(super) fn clear(db: &IdbDatabase) -> Result<IdbTransaction> {
 	let (transaction, store) = begin_write(db)?;
 	store.clear().map_err(|e| js_error("Clear error", e))?;
+	commit(&transaction);
 	Ok(transaction)
 }
 

@@ -229,7 +229,8 @@ impl DataStore for WebStore {
 	}
 
 	/// Deletes the items in `items`, in memory and in IndexedDB. The IndexedDB delete is
-	/// issued during this call (see "Flushing when the page closes" on [`WebStore`]).
+	/// issued and committed during this call (see "Flushing when the page closes" on
+	/// [`WebStore`]).
 	///
 	/// Only an `Items` this instance issued counts, so one from another `WebStore`, even
 	/// one opened on the same `database_name`, is ignored.
