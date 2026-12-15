@@ -175,8 +175,8 @@ pub enum PersistenceState {
 ///
 /// If the beacon fails, that batch is lost: at most once, and the last batch only. If the
 /// delete does not commit before the page is gone (no `commit()`, or the delete was
-/// queued behind an adoption still reading another tab's records), the batch is adopted by
-/// another tab, or the reloaded page, and sent again. Do the main flush on
+/// queued behind an adoption that had not finished moving another tab's records), the
+/// batch is adopted by another tab, or the reloaded page, and sent again. Do the main flush on
 /// `visibilitychange` to `hidden`, while the page is still alive and sends can report
 /// back, and keep this for what is left. `examples/pagehide_probe.html` shows the browser
 /// behaviour on its own.
