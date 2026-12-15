@@ -323,11 +323,13 @@ A send started while the page is closing cannot report back, so the store cannot
 
 ```rust
 let body = items.json();
-store.remove(items)?; // the IndexedDB delete is issued during this call
+store.remove(items)?; // the IndexedDB delete is issued and committed here
 navigator.send_beacon_with_opt_str(url, Some(&body))?;
 ```
 
-If the beacon fails, that batch is lost (at most once, the last batch only). If the delete does not commit before the page is gone, the batch is adopted by another tab or the reloaded page and sent again. Do the main flush on `visibilitychange` to `hidden`, while the page is still alive, and keep this for what is left.
+The store commits each add, delete and clear explicitly, with `IDBTransaction.commit()`, as soon as it is issued. A write left to commit by itself is lost if the page goes away first, as it does on `pagehide`: measured in Chrome 159 and Firefox 160, a batch removed on `pagehide` without that was still stored on the next load, to be adopted and sent again. In a browser without `commit()` (Safari before 15, Firefox before 74) each write still commits by itself, as it always has, and can be lost that way. [`examples/pagehide_probe.html`](examples/pagehide_probe.html) shows the browser behaviour on its own.
+
+If the beacon fails, that batch is lost (at most once, the last batch only). If the delete does not commit before the page is gone (no `commit()`, or the delete was queued behind an adoption still reading another tab's records), the batch is adopted by another tab or the reloaded page and sent again. Do the main flush on `visibilitychange` to `hidden`, while the page is still alive, and keep this for what is left.
 
 #### Database upgrades
 
