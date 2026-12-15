@@ -240,3 +240,37 @@ pub(super) async fn values_under(store: &WebStore, tab: &str) -> Vec<Value> {
 	mine.map(|r| serde_json::from_str(r["text"].as_str().unwrap()).unwrap())
 		.collect()
 }
+
+/// The name of the error `transaction` throws when asked for one more (read) request, or
+/// `None` if it accepts it: it is still active, so it has not been committed.
+pub(super) fn refusal(transaction: &web_sys::IdbTransaction) -> Option<String> {
+	let issued = transaction
+		.object_store(idb::STORE_NAME)
+		.and_then(|store| store.count());
+	issued.err().map(|e| error_name(&e))
+}
+
+/// Whether `transaction`, asked during the task that issued its requests, has been
+/// committed already. An uncommitted transaction is still active then and accepts another
+/// request. A committing one refuses it: the request throws `TransactionInactiveError`,
+/// or, in Chrome and Firefox, `objectStore()` already throws `InvalidStateError`, as for a
+/// finished transaction.
+pub(super) fn committed(transaction: &web_sys::IdbTransaction) -> bool {
+	matches!(
+		refusal(transaction).as_deref(),
+		Some("TransactionInactiveError" | "InvalidStateError")
+	)
+}
+
+/// The `name` of a thrown JS error, such as `InvalidStateError`.
+pub(super) fn error_name(e: &JsValue) -> String {
+	js_sys::Reflect::get(e, &"name".into())
+		.ok()
+		.and_then(|name| name.as_string())
+		.unwrap_or_else(|| format!("{e:?}"))
+}
+
+/// Takes every transaction the store has committed explicitly so far.
+pub(super) fn commits() -> Vec<web_sys::IdbTransaction> {
+	idb::COMMITTED.take()
+}
